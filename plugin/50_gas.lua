@@ -4,7 +4,7 @@
 local gas_group = vim.api.nvim_create_augroup("MiniMaxGoogleAppsScript", { clear = true })
 local gas_types_root = vim.fn.expand("~/.local/share/types")
 
--- Optional toggle state if you ever want to pause auto-pushing
+-- Toggle state for automatic push on save
 vim.g.gas_auto_push = true
 
 local function find_clasp_project(filepath)
@@ -23,6 +23,50 @@ local function notify(msg, level)
   else
     vim.notify(msg, level or vim.log.levels.INFO)
   end
+end
+
+local function run_glasp_cmd(subcmd, label, project_dir)
+  project_dir = project_dir or find_clasp_project(vim.api.nvim_buf_get_name(0))
+  if not project_dir then
+    notify("Not inside a GAS project (.clasp.json not found)", vim.log.levels.WARN)
+    return
+  end
+
+  notify("glasp: " .. label .. "...", vim.log.levels.INFO)
+
+  -- Force macOS `open` to launch Google Chrome when running `glasp open`
+  local cmd = { "glasp", subcmd }
+  if subcmd == "open" and vim.fn.has("macunix") == 1 then
+    cmd = {
+      "sh",
+      "-c",
+      [[
+        tmpdir=$(mktemp -d)
+        trap 'rm -rf "$tmpdir"' EXIT
+        printf '#!/bin/sh\n/usr/bin/open -a "Google Chrome" "$@"\n' > "$tmpdir/open"
+        chmod +x "$tmpdir/open"
+        PATH="$tmpdir:$PATH" glasp open
+      ]],
+    }
+  end
+
+  vim.fn.jobstart(cmd, {
+    cwd = project_dir,
+    stdout_buffered = true,
+    stderr_buffered = true,
+    on_exit = function(_, exit_code)
+      vim.schedule(function()
+        if exit_code == 0 then
+          notify("glasp: " .. label .. " complete", vim.log.levels.INFO)
+          if subcmd == "pull" then
+            vim.cmd("checktime")
+          end
+        else
+          notify("glasp: " .. label .. " failed (exit " .. exit_code .. ")", vim.log.levels.ERROR)
+        end
+      end)
+    end,
+  })
 end
 
 -- 1. Auto-create jsconfig.json and .claspignore when entering a GAS project
@@ -50,10 +94,17 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
       vim.fn.writefile(lines, jsconfig)
     end
 
-    -- Ensure .claspignore prevents glasp from uploading local LSP config files
+    -- Ensure .claspignore prevents glasp from uploading local LSP or Git files
     local ignore_file = project_dir .. "/.claspignore"
     if vim.fn.filereadable(ignore_file) == 0 then
-      vim.fn.writefile({ "jsconfig.json", "tsconfig.json" }, ignore_file)
+      vim.fn.writefile({
+        ".git/**",
+        ".gitignore",
+        ".glasp/**",
+        "README.md",
+        "jsconfig.json",
+        "tsconfig.json",
+      }, ignore_file)
     end
   end,
 })
@@ -77,21 +128,24 @@ vim.api.nvim_create_autocmd("BufWritePost", {
       return
     end
 
-    notify("glasp: pushing...", vim.log.levels.INFO)
-
-    vim.fn.jobstart({ "glasp", "push" }, {
-      cwd = project_dir,
-      stdout_buffered = true,
-      stderr_buffered = true,
-      on_exit = function(_, exit_code)
-        vim.schedule(function()
-          if exit_code == 0 then
-            notify("glasp: push complete", vim.log.levels.INFO)
-          else
-            notify("glasp: push failed (exit " .. exit_code .. ")", vim.log.levels.ERROR)
-          end
-        end)
-      end,
-    })
+    run_glasp_cmd("push", "pushing", project_dir)
   end,
 })
+
+-- 3. Keymaps under <leader>G (avoids MiniMax's <leader>g Git mappings)
+vim.keymap.set("n", "<leader>Gp", function()
+  run_glasp_cmd("pull", "pulling")
+end, { desc = "GAS: Pull from Google" })
+
+vim.keymap.set("n", "<leader>Go", function()
+  run_glasp_cmd("open", "opening in browser")
+end, { desc = "GAS: Open in browser" })
+
+vim.keymap.set("n", "<leader>GP", function()
+  run_glasp_cmd("push", "pushing")
+end, { desc = "GAS: Manual push" })
+
+vim.keymap.set("n", "<leader>Gt", function()
+  vim.g.gas_auto_push = not vim.g.gas_auto_push
+  notify("glasp auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), vim.log.levels.INFO)
+end, { desc = "GAS: Toggle auto-push on save" })
