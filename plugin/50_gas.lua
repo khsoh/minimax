@@ -18,21 +18,22 @@ local function find_clasp_project(filepath)
 end
 
 local function notify(msg, level)
+  level = level or "INFO"
   if _G.MiniNotify then
     _G.MiniNotify.add(msg, level or vim.log.levels.INFO)
   else
-    vim.notify(msg, level or vim.log.levels.INFO)
+    vim.notify(msg, vim.log.levels[level] or vim.log.levels.INFO)
   end
 end
 
 local function run_glasp_cmd(subcmd, label, project_dir)
   project_dir = project_dir or find_clasp_project(vim.api.nvim_buf_get_name(0))
   if not project_dir then
-    notify("Not inside a GAS project (.clasp.json not found)", vim.log.levels.WARN)
+    notify("Not inside a GAS project (.clasp.json not found)", "WARN")
     return
   end
 
-  notify("glasp: " .. label .. "...", vim.log.levels.INFO)
+  notify("glasp: " .. label .. "...", "INFO")
 
   -- Force macOS `open` to launch Google Chrome when running `glasp open`
   local cmd = { "glasp", subcmd }
@@ -57,12 +58,12 @@ local function run_glasp_cmd(subcmd, label, project_dir)
     on_exit = function(_, exit_code)
       vim.schedule(function()
         if exit_code == 0 then
-          notify("glasp: " .. label .. " complete", vim.log.levels.INFO)
+          notify("glasp: " .. label .. " complete", "INFO")
           if subcmd == "pull" then
             vim.cmd("checktime")
           end
         else
-          notify("glasp: " .. label .. " failed (exit " .. exit_code .. ")", vim.log.levels.ERROR)
+          notify("glasp: " .. label .. " failed (exit " .. exit_code .. ")", "ERROR")
         end
       end)
     end,
@@ -147,5 +148,5 @@ end, { desc = "GAS: Manual push" })
 
 vim.keymap.set("n", "<leader>Gt", function()
   vim.g.gas_auto_push = not vim.g.gas_auto_push
-  notify("glasp auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), vim.log.levels.INFO)
+  notify("glasp auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), "INFO")
 end, { desc = "GAS: Toggle auto-push on save" })
