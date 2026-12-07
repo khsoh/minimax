@@ -150,3 +150,9 @@ vim.keymap.set("n", "<leader>Gt", function()
   vim.g.gas_auto_push = not vim.g.gas_auto_push
   notify("glasp auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), "INFO")
 end, { desc = "GAS: Toggle auto-push on save" })
+
+vim.keymap.set("n", "<leader>Gn", function()
+  if _G.MiniNotify then
+    _G.MiniNotify.clear()
+  end
+end, { desc = "GAS: Clear notifications" })
