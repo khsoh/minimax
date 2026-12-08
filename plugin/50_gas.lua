@@ -166,7 +166,7 @@ vim.api.nvim_create_autocmd("BufWritePost", {
     end
 
     local basename = vim.fn.fnamemodify(args.file, ":t")
-    if basename == "jsconfig.json" or basename == "tsconfig.json" or basename:match("^__nogit_") then
+    if basename == "jsconfig.json" or basename == "tsconfig.json" then
       return
     end
 
