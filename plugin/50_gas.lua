@@ -7,8 +7,25 @@ local gas_types_root = vim.fn.expand("~/.local/share/types")
 -- Toggle state for automatic push on save
 vim.g.gas_auto_push = true
 
+-- Register codedocs.nvim on disk without loading its Lua modules at startup
+vim.pack.add({ Config.gh("jeangiraldoo/codedocs.nvim") })
+
+local codedocs_loaded = false
+local function generate_gas_jsdoc()
+  if not codedocs_loaded then
+    require("codedocs").setup({})
+    codedocs_loaded = true
+  end
+  vim.cmd("Codedocs")
+end
+
+-- Find the nearest parent directory containing .clasp.json
 local function find_clasp_project(filepath)
-  local start_dir = (filepath and filepath ~= "") and vim.fn.fnamemodify(filepath, ":p:h") or vim.fn.getcwd()
+  if not filepath or filepath == "" or filepath:match("^%a+://") then
+    return nil
+  end
+  local start_dir = vim.fn.isdirectory(filepath) == 1 and vim.fn.fnamemodify(filepath, ":p")
+    or vim.fn.fnamemodify(filepath, ":p:h")
   local clasp_file = vim.fs.find(".clasp.json", {
     upward = true,
     path = start_dir,
@@ -17,6 +34,7 @@ local function find_clasp_project(filepath)
   return clasp_file and vim.fs.dirname(clasp_file) or nil
 end
 
+-- Notification helper compatible with both mini.notify (string keys) and vim.notify
 local function notify(msg, level)
   level = level or "INFO"
   if _G.MiniNotify then
@@ -26,6 +44,7 @@ local function notify(msg, level)
   end
 end
 
+-- Run glasp commands asynchronously inside the GAS project directory
 local function run_glasp_cmd(subcmd, label, project_dir)
   project_dir = project_dir or find_clasp_project(vim.api.nvim_buf_get_name(0))
   if not project_dir then
@@ -70,7 +89,7 @@ local function run_glasp_cmd(subcmd, label, project_dir)
   })
 end
 
--- 1. Auto-create jsconfig.json and .claspignore when entering a GAS project
+-- 1. Auto-create jsconfig.json and .claspignore, and buffer-local keymaps when entering a GAS project
 vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
   group = gas_group,
   callback = function(args)
@@ -95,7 +114,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
       vim.fn.writefile(lines, jsconfig)
     end
 
-    -- Ensure .claspignore prevents glasp from uploading local LSP or Git files
+    -- Ensure .claspignore excludes local config, credentials, and git metadata
     local ignore_file = project_dir .. "/.claspignore"
     if vim.fn.filereadable(ignore_file) == 0 then
       vim.fn.writefile({
@@ -107,20 +126,47 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
         "tsconfig.json",
       }, ignore_file)
     end
+
+    -- Bind GAS keymaps strictly to this buffer (keeps Node.js buffers untouched)
+    if args.buf and vim.api.nvim_buf_is_valid(args.buf) then
+      local map = function(lhs, rhs, desc)
+        vim.keymap.set("n", lhs, rhs, { buffer = args.buf, silent = true, desc = desc })
+      end
+
+      map("<leader>Gd", generate_gas_jsdoc, "GAS: Generate JSDoc")
+      map("<leader>Gp", function()
+        run_glasp_cmd("pull", "pulling", project_dir)
+      end, "GAS: glasp pull")
+      map("<leader>GP", function()
+        run_glasp_cmd("push", "pushing", project_dir)
+      end, "GAS: glasp push")
+      map("<leader>Go", function()
+        run_glasp_cmd("open", "opening in Chrome", project_dir)
+      end, "GAS: glasp open")
+      map("<leader>Gt", function()
+        vim.g.gas_auto_push = not vim.g.gas_auto_push
+        notify("GAS auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), "INFO")
+      end, "GAS: Toggle auto-push on save")
+      map("<leader>Gn", function()
+        if _G.MiniNotify then
+          _G.MiniNotify.clear()
+        end
+      end, "GAS: Clear notifications")
+    end
   end,
 })
 
--- 2. Auto-push changes via `glasp push` whenever GAS source files are saved
+-- 2. Optional auto-push changes on save (active only when vim.g.gas_auto_push == true)
 vim.api.nvim_create_autocmd("BufWritePost", {
   group = gas_group,
-  pattern = { "*.js", "*.ts", "*.html", "*.json" },
+  pattern = { "*.js", "*.ts", "*.html", "*.json", "appsscript.json" },
   callback = function(args)
     if not vim.g.gas_auto_push then
       return
     end
 
     local basename = vim.fn.fnamemodify(args.file, ":t")
-    if basename == "jsconfig.json" or basename == "tsconfig.json" then
+    if basename == "jsconfig.json" or basename == "tsconfig.json" or basename:match("^__nogit_") then
       return
     end
 
@@ -132,27 +178,3 @@ vim.api.nvim_create_autocmd("BufWritePost", {
     run_glasp_cmd("push", "pushing", project_dir)
   end,
 })
-
--- 3. Keymaps under <leader>G (avoids MiniMax's <leader>g Git mappings)
-vim.keymap.set("n", "<leader>Gp", function()
-  run_glasp_cmd("pull", "pulling")
-end, { desc = "GAS: Pull from Google" })
-
-vim.keymap.set("n", "<leader>Go", function()
-  run_glasp_cmd("open", "opening in browser")
-end, { desc = "GAS: Open in browser" })
-
-vim.keymap.set("n", "<leader>GP", function()
-  run_glasp_cmd("push", "pushing")
-end, { desc = "GAS: Manual push" })
-
-vim.keymap.set("n", "<leader>Gt", function()
-  vim.g.gas_auto_push = not vim.g.gas_auto_push
-  notify("glasp auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), "INFO")
-end, { desc = "GAS: Toggle auto-push on save" })
-
-vim.keymap.set("n", "<leader>Gn", function()
-  if _G.MiniNotify then
-    _G.MiniNotify.clear()
-  end
-end, { desc = "GAS: Clear notifications" })
