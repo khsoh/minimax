@@ -86,8 +86,8 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
       local lines = {
         "{",
         '  "compilerOptions": {',
-        '    "target": "ES2019",',
-        '    "lib": ["ES2019"],',
+        '    "target": "ES2022",',
+        '    "lib": ["ES2022"],',
         '    "typeRoots": ["' .. gas_types_root .. '"]',
         "  }",
         "}",
