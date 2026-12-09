@@ -5,7 +5,7 @@ local gas_group = vim.api.nvim_create_augroup("MiniMaxGoogleAppsScript", { clear
 local gas_types_root = vim.fn.expand("~/.local/share/types")
 
 -- Toggle state for automatic push on save
-vim.g.gas_auto_push = true
+vim.g.gas_auto_push = false
 
 -- Register codedocs.nvim on disk without loading its Lua modules at startup
 vim.pack.add({ Config.gh("jeangiraldoo/codedocs.nvim") })
@@ -34,6 +34,19 @@ local function find_clasp_project(filepath)
   return clasp_file and vim.fs.dirname(clasp_file) or nil
 end
 
+-- Locate scripts/glaspw upward from project_dir, or fall back to global `glasp`
+local function resolve_glasp_bin(project_dir)
+  local wrapper = vim.fs.find("scripts/glaspw", {
+    upward = true,
+    path = project_dir,
+    stop = vim.env.HOME,
+  })[1]
+  if wrapper and vim.fn.executable(wrapper) == 1 then
+    return wrapper
+  end
+  return "glasp"
+end
+
 -- Notification helper compatible with both mini.notify (string keys) and vim.notify
 local function notify(msg, level)
   level = level or "INFO"
@@ -52,21 +65,26 @@ local function run_glasp_cmd(subcmd, label, project_dir)
     return
   end
 
-  notify("glasp: " .. label .. "...", "INFO")
+  local glasp_bin = resolve_glasp_bin(project_dir)
+  local bin_name = vim.fn.fnamemodify(glasp_bin, ":t")
+  notify(bin_name .. ": " .. label .. "...", "INFO")
 
   -- Force macOS `open` to launch Google Chrome when running `glasp open`
-  local cmd = { "glasp", subcmd }
+  local cmd = { glasp_bin, subcmd }
   if subcmd == "open" and vim.fn.has("macunix") == 1 then
     cmd = {
       "sh",
       "-c",
-      [[
-        tmpdir=$(mktemp -d)
-        trap 'rm -rf "$tmpdir"' EXIT
-        printf '#!/bin/sh\n/usr/bin/open -a "Google Chrome" "$@"\n' > "$tmpdir/open"
-        chmod +x "$tmpdir/open"
-        PATH="$tmpdir:$PATH" glasp open
-      ]],
+      string.format(
+        [[
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
+          printf '#!/bin/sh\n/usr/bin/open -a "Google Chrome" "$@"\n' > "$tmpdir/open"
+          chmod +x "$tmpdir/open"
+          PATH="$tmpdir:$PATH" %q open
+        ]],
+        glasp_bin
+      ),
     }
   end
 
@@ -82,7 +100,7 @@ local function run_glasp_cmd(subcmd, label, project_dir)
             vim.cmd("checktime")
           end
         else
-          notify("glasp: " .. label .. " failed (exit " .. exit_code .. ")", "ERROR")
+          notify(bin_name .. ": " .. label .. " failed (exit " .. exit_code .. ")", "ERROR")
         end
       end)
     end,
@@ -114,7 +132,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
       vim.fn.writefile(lines, jsconfig)
     end
 
-    -- Ensure .claspignore excludes local config, credentials, and git metadata
+    -- Ensure .claspignore excludes local config, template, credentials, and git metadata
     local ignore_file = project_dir .. "/.claspignore"
     if vim.fn.filereadable(ignore_file) == 0 then
       vim.fn.writefile({
@@ -124,6 +142,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
         "README.md",
         "jsconfig.json",
         "tsconfig.json",
+        "clasp.template.json",
       }, ignore_file)
     end
 
