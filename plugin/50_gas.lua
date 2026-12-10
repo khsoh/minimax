@@ -125,6 +125,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
         '  "compilerOptions": {',
         '    "target": "ES2022",',
         '    "lib": ["ES2022"],',
+        '    "checkJs": true,',
         '    "typeRoots": ["' .. gas_types_root .. '"]',
         "  }",
         "}",
