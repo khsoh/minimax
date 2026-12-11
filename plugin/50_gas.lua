@@ -34,7 +34,28 @@ local function find_clasp_project(filepath)
   return clasp_file and vim.fs.dirname(clasp_file) or nil
 end
 
--- Find the GAS monorepo root if we are in a Git repo with an executable scripts/glaspw
+-- Walk upward from start_dir to locate an executable scripts/glaspw
+local function find_glaspw(start_dir)
+  if not start_dir or start_dir == "" then
+    return nil
+  end
+  local scripts_dirs = vim.fs.find("scripts", {
+    upward = true,
+    type = "directory",
+    path = start_dir,
+    stop = vim.env.HOME,
+    limit = math.huge,
+  })
+  for _, sdir in ipairs(scripts_dirs) do
+    local candidate = sdir .. "/glaspw"
+    if vim.fn.executable(candidate) == 1 then
+      return candidate
+    end
+  end
+  return nil
+end
+
+-- Find the GAS monorepo root if inside a Git repo with an executable scripts/glaspw
 local function find_gas_monorepo_root(filepath)
   if not filepath or filepath == "" or filepath:match("^%a+://") then
     return nil
@@ -42,12 +63,8 @@ local function find_gas_monorepo_root(filepath)
   local start_dir = vim.fn.isdirectory(filepath) == 1 and vim.fn.fnamemodify(filepath, ":p")
     or vim.fn.fnamemodify(filepath, ":p:h")
 
-  local glaspw = vim.fs.find("scripts/glaspw", {
-    upward = true,
-    path = start_dir,
-    stop = vim.env.HOME,
-  })[1]
-  if not glaspw or vim.fn.executable(glaspw) ~= 1 then
+  local glaspw = find_glaspw(start_dir)
+  if not glaspw then
     return nil
   end
 
@@ -62,15 +79,7 @@ end
 
 -- Locate scripts/glaspw upward from start_dir, or fall back to global `glasp`
 local function resolve_glasp_bin(start_dir)
-  local wrapper = vim.fs.find("scripts/glaspw", {
-    upward = true,
-    path = start_dir,
-    stop = vim.env.HOME,
-  })[1]
-  if wrapper and vim.fn.executable(wrapper) == 1 then
-    return wrapper
-  end
-  return "glasp"
+  return find_glaspw(start_dir) or "glasp"
 end
 
 -- Notification helper with automatic timeout for MiniNotify
@@ -106,9 +115,9 @@ local function copy_template_dir(src_dir, dst_dir)
   end
 end
 
--- Scaffold a new GAS project under apps/<title> or lib/<title> from anywhere
+-- Scaffold a new GAS project under apps/<title> or lib/<title> without overwriting existing projects
 local function gas_new_project(root)
-  root = root or find_gas_monorepo_root(vim.api.nvim_buf_get_name(0))
+  root = root or find_gas_monorepo_root(vim.api.nvim_buf_get_name(0)) or find_gas_monorepo_root(vim.fn.getcwd())
   if not root then
     notify("Not inside a GAS monorepo (Git repo + scripts/glaspw not found)", "WARN")
     return
@@ -147,7 +156,8 @@ local function gas_new_project(root)
       vim.fn.mkdir(dir, "p")
 
       local glasp_bin = resolve_glasp_bin(dir)
-      notify("Creating GAS project: " .. kind .. "/" .. title .. "...", "INFO")
+      local bin_name = vim.fn.fnamemodify(glasp_bin, ":t")
+      notify(bin_name .. ": creating " .. kind .. "/" .. title .. "...", "INFO")
 
       local stderr_lines = {}
       vim.fn.jobstart({ glasp_bin, "create", "--type", "standalone", "--title", title }, {
@@ -166,7 +176,6 @@ local function gas_new_project(root)
         on_exit = function(_, exit_code)
           vim.schedule(function()
             if exit_code == 0 then
-              -- Populate remaining files from templates/base and templates/<kind>
               copy_template_dir(root .. "/templates/base", dir)
               copy_template_dir(root .. "/templates/" .. kind, dir)
 
@@ -179,7 +188,7 @@ local function gas_new_project(root)
               vim.cmd.edit(vim.fn.fnameescape(init_file))
             else
               local err_detail = #stderr_lines > 0 and ("\n" .. table.concat(stderr_lines, "\n")) or ""
-              notify("glasp create failed (exit " .. exit_code .. ")" .. err_detail, "ERROR")
+              notify(bin_name .. ": create failed (exit " .. exit_code .. ")" .. err_detail, "ERROR")
             end
           end)
         end,
@@ -200,27 +209,8 @@ local function run_glasp_cmd(subcmd, label, project_dir)
   local bin_name = vim.fn.fnamemodify(glasp_bin, ":t")
   notify(bin_name .. ": " .. label .. "...", "INFO")
 
-  -- Force macOS `open` to launch Google Chrome when running `glasp open`
-  local cmd = { glasp_bin, subcmd }
-  if subcmd == "open" and vim.fn.has("macunix") == 1 then
-    cmd = {
-      "sh",
-      "-c",
-      string.format(
-        [[
-          tmpdir=$(mktemp -d)
-          trap 'rm -rf "$tmpdir"' EXIT
-          printf '#!/bin/sh\n/usr/bin/open -a "Google Chrome" "$@"\n' > "$tmpdir/open"
-          chmod +x "$tmpdir/open"
-          PATH="$tmpdir:$PATH" %q open
-        ]],
-        glasp_bin
-      ),
-    }
-  end
-
   local stderr_lines = {}
-  vim.fn.jobstart(cmd, {
+  vim.fn.jobstart({ glasp_bin, subcmd }, {
     cwd = project_dir,
     stdout_buffered = true,
     stderr_buffered = true,
@@ -236,7 +226,7 @@ local function run_glasp_cmd(subcmd, label, project_dir)
     on_exit = function(_, exit_code)
       vim.schedule(function()
         if exit_code == 0 then
-          notify("glasp: " .. label .. " complete", "INFO")
+          notify(bin_name .. ": " .. label .. " complete", "INFO")
           if subcmd == "pull" then
             vim.cmd("checktime")
           end
@@ -249,8 +239,8 @@ local function run_glasp_cmd(subcmd, label, project_dir)
   })
 end
 
--- 1. Bind monorepo and subproject GAS keymaps buffer-locally on BufEnter / DirChanged
-vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
+-- 1. Bind monorepo and subproject GAS keymaps buffer-locally on VimEnter / BufEnter / DirChanged
+vim.api.nvim_create_autocmd({ "VimEnter", "BufEnter", "DirChanged" }, {
   group = gas_group,
   callback = function(args)
     local buf = args.buf or vim.api.nvim_get_current_buf()
@@ -261,10 +251,10 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
     local target = (args.file and args.file ~= "") and args.file or vim.fn.getcwd()
 
     local map = function(lhs, rhs, desc)
-      vim.keymap.set("n", lhs, rhs, { buffer = args.buf, silent = true, desc = desc })
+      vim.keymap.set("n", lhs, rhs, { buffer = buf, silent = true, desc = desc })
     end
 
-    -- Enable <leader>Gn anywhere inside a valid GAS monorepo
+    -- Enable <leader>Gn anywhere inside a valid GAS monorepo (including empty startup buffer)
     local monorepo_root = find_gas_monorepo_root(target)
     if monorepo_root then
       map("<leader>Gn", function()
@@ -272,7 +262,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
       end, "GAS: New project")
     end
 
-    -- Enable subproject keymaps only inside a specific GAS project directory
+    -- Enable subproject GAS keymaps only inside a GAS project folder
     local project_dir = find_clasp_project(target)
     if not project_dir then
       return
@@ -295,7 +285,6 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
       vim.fn.writefile(lines, jsconfig)
     end
 
-    -- Bind GAS keymaps strictly to this buffer
     map("<leader>Gd", generate_gas_jsdoc, "GAS: Generate JSDoc")
     map("<leader>Gp", function()
       run_glasp_cmd("pull", "pulling", project_dir)
