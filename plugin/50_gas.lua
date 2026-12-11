@@ -34,6 +34,32 @@ local function find_clasp_project(filepath)
   return clasp_file and vim.fs.dirname(clasp_file) or nil
 end
 
+-- Find the GAS monorepo root if we are in a Git repo with an executable scripts/glaspw
+local function find_gas_monorepo_root(filepath)
+  if not filepath or filepath == "" or filepath:match("^%a+://") then
+    return nil
+  end
+  local start_dir = vim.fn.isdirectory(filepath) == 1 and vim.fn.fnamemodify(filepath, ":p")
+    or vim.fn.fnamemodify(filepath, ":p:h")
+
+  local glaspw = vim.fs.find("scripts/glaspw", {
+    upward = true,
+    path = start_dir,
+    stop = vim.env.HOME,
+  })[1]
+  if not glaspw or vim.fn.executable(glaspw) ~= 1 then
+    return nil
+  end
+
+  local repo_root = vim.fs.dirname(vim.fs.dirname(glaspw))
+  local has_git = vim.fn.isdirectory(repo_root .. "/.git") == 1 or vim.fn.filereadable(repo_root .. "/.git") == 1
+  local has_layout = vim.fn.isdirectory(repo_root .. "/apps") == 1
+    or vim.fn.isdirectory(repo_root .. "/lib") == 1
+    or vim.fn.isdirectory(repo_root .. "/templates") == 1
+
+  return (has_git and has_layout) and repo_root or nil
+end
+
 -- Locate scripts/glaspw upward from start_dir, or fall back to global `glasp`
 local function resolve_glasp_bin(start_dir)
   local wrapper = vim.fs.find("scripts/glaspw", {
@@ -81,20 +107,43 @@ local function copy_template_dir(src_dir, dst_dir)
 end
 
 -- Scaffold a new GAS project under apps/<title> or lib/<title> from anywhere
-local function gas_new_project()
-  local root = vim.fs.root(0, { ".git", "biome.json" }) or vim.fn.getcwd()
+local function gas_new_project(root)
+  root = root or find_gas_monorepo_root(vim.api.nvim_buf_get_name(0))
+  if not root then
+    notify("Not inside a GAS monorepo (Git repo + scripts/glaspw not found)", "WARN")
+    return
+  end
 
   vim.ui.select({ "apps", "lib" }, { prompt = "GAS project category:" }, function(kind)
     if not kind then
       return
     end
 
-    vim.ui.input({ prompt = "New GAS project title: " }, function(title)
-      if not title or title == "" then
+    vim.ui.input({ prompt = "New GAS project title: " }, function(raw_title)
+      if not raw_title then
+        return
+      end
+
+      local title = vim.trim(raw_title)
+      if title == "" then
+        return
+      end
+
+      if title:find("[/\\]") or title == "." or title == ".." then
+        notify("Invalid project title (cannot contain path separators)", "ERROR")
         return
       end
 
       local dir = root .. "/" .. kind .. "/" .. title
+      if vim.uv.fs_stat(dir) then
+        notify("Project already exists: " .. kind .. "/" .. title, "WARN")
+        local existing_init = dir .. "/00_Init.js"
+        if vim.fn.filereadable(existing_init) == 1 then
+          vim.cmd.edit(vim.fn.fnameescape(existing_init))
+        end
+        return
+      end
+
       vim.fn.mkdir(dir, "p")
 
       local glasp_bin = resolve_glasp_bin(dir)
@@ -138,9 +187,6 @@ local function gas_new_project()
     end)
   end)
 end
-
--- Global keymap so <leader>Gn works even outside an existing GAS project
-vim.keymap.set("n", "<leader>Gn", gas_new_project, { silent = true, desc = "GAS: New project" })
 
 -- Run glasp commands asynchronously inside the GAS project directory
 local function run_glasp_cmd(subcmd, label, project_dir)
@@ -203,10 +249,27 @@ local function run_glasp_cmd(subcmd, label, project_dir)
   })
 end
 
--- 1. Ensure jsconfig.json exists and bind buffer-local keymaps when entering a GAS project
+-- 1. Bind monorepo and subproject GAS keymaps buffer-locally on BufEnter / DirChanged
 vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
   group = gas_group,
   callback = function(args)
+    if not args.buf or not vim.api.nvim_buf_is_valid(args.buf) or vim.bo[args.buf].buftype ~= "" then
+      return
+    end
+
+    local map = function(lhs, rhs, desc)
+      vim.keymap.set("n", lhs, rhs, { buffer = args.buf, silent = true, desc = desc })
+    end
+
+    -- Enable <leader>Gn anywhere inside a valid GAS monorepo
+    local monorepo_root = find_gas_monorepo_root(args.file)
+    if monorepo_root then
+      map("<leader>Gn", function()
+        gas_new_project(monorepo_root)
+      end, "GAS: New project")
+    end
+
+    -- Enable subproject keymaps only inside a specific GAS project directory
     local project_dir = find_clasp_project(args.file)
     if not project_dir then
       return
@@ -229,27 +292,21 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
       vim.fn.writefile(lines, jsconfig)
     end
 
-    -- Bind GAS keymaps strictly to this buffer (keeps Node.js buffers untouched)
-    if args.buf and vim.api.nvim_buf_is_valid(args.buf) then
-      local map = function(lhs, rhs, desc)
-        vim.keymap.set("n", lhs, rhs, { buffer = args.buf, silent = true, desc = desc })
-      end
-
-      map("<leader>Gd", generate_gas_jsdoc, "GAS: Generate JSDoc")
-      map("<leader>Gp", function()
-        run_glasp_cmd("pull", "pulling", project_dir)
-      end, "GAS: glasp pull")
-      map("<leader>GP", function()
-        run_glasp_cmd("push", "pushing", project_dir)
-      end, "GAS: glasp push")
-      map("<leader>Go", function()
-        run_glasp_cmd("open", "opening in Chrome", project_dir)
-      end, "GAS: glasp open")
-      map("<leader>Gt", function()
-        vim.g.gas_auto_push = not vim.g.gas_auto_push
-        notify("GAS auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), "INFO")
-      end, "GAS: Toggle auto-push on save")
-    end
+    -- Bind GAS keymaps strictly to this buffer
+    map("<leader>Gd", generate_gas_jsdoc, "GAS: Generate JSDoc")
+    map("<leader>Gp", function()
+      run_glasp_cmd("pull", "pulling", project_dir)
+    end, "GAS: glasp pull")
+    map("<leader>GP", function()
+      run_glasp_cmd("push", "pushing", project_dir)
+    end, "GAS: glasp push")
+    map("<leader>Go", function()
+      run_glasp_cmd("open", "opening in Chrome", project_dir)
+    end, "GAS: glasp open")
+    map("<leader>Gt", function()
+      vim.g.gas_auto_push = not vim.g.gas_auto_push
+      notify("GAS auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), "INFO")
+    end, "GAS: Toggle auto-push on save")
   end,
 })
 
