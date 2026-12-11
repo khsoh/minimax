@@ -19,14 +19,14 @@ local function generate_gas_jsdoc()
   vim.cmd("Codedocs")
 end
 
--- Find the nearest parent directory containing .clasp.json
+-- Find the nearest parent directory containing .clasp.json or clasp.template.json
 local function find_clasp_project(filepath)
   if not filepath or filepath == "" or filepath:match("^%a+://") then
     return nil
   end
   local start_dir = vim.fn.isdirectory(filepath) == 1 and vim.fn.fnamemodify(filepath, ":p")
     or vim.fn.fnamemodify(filepath, ":p:h")
-  local clasp_file = vim.fs.find(".clasp.json", {
+  local clasp_file = vim.fs.find({ ".clasp.json", "clasp.template.json" }, {
     upward = true,
     path = start_dir,
     stop = vim.env.HOME,
@@ -34,11 +34,11 @@ local function find_clasp_project(filepath)
   return clasp_file and vim.fs.dirname(clasp_file) or nil
 end
 
--- Locate scripts/glaspw upward from project_dir, or fall back to global `glasp`
-local function resolve_glasp_bin(project_dir)
+-- Locate scripts/glaspw upward from start_dir, or fall back to global `glasp`
+local function resolve_glasp_bin(start_dir)
   local wrapper = vim.fs.find("scripts/glaspw", {
     upward = true,
-    path = project_dir,
+    path = start_dir,
     stop = vim.env.HOME,
   })[1]
   if wrapper and vim.fn.executable(wrapper) == 1 then
@@ -47,15 +47,100 @@ local function resolve_glasp_bin(project_dir)
   return "glasp"
 end
 
--- Notification helper compatible with both mini.notify (string keys) and vim.notify
+-- Notification helper with automatic timeout for MiniNotify
 local function notify(msg, level)
   level = level or "INFO"
   if _G.MiniNotify then
-    _G.MiniNotify.add(msg, level or vim.log.levels.INFO)
+    local id = _G.MiniNotify.add(msg, level)
+    local timeout = (level == "ERROR") and 8000 or 4000
+    vim.defer_fn(function()
+      pcall(_G.MiniNotify.remove, id)
+    end, timeout)
   else
     vim.notify(msg, vim.log.levels[level] or vim.log.levels.INFO)
   end
 end
+
+-- Recursively copy template files without overwriting files already created by `glaspw create`
+local function copy_template_dir(src_dir, dst_dir)
+  if vim.fn.isdirectory(src_dir) == 0 then
+    return
+  end
+  for name, ftype in vim.fs.dir(src_dir) do
+    local src = src_dir .. "/" .. name
+    local target_name = (name == ".env.example") and ".env" or name
+    local dst = dst_dir .. "/" .. target_name
+
+    if ftype == "directory" then
+      vim.fn.mkdir(dst, "p")
+      copy_template_dir(src, dst)
+    elseif vim.fn.filereadable(dst) == 0 then
+      vim.uv.fs_copyfile(src, dst)
+    end
+  end
+end
+
+-- Scaffold a new GAS project under apps/<title> or lib/<title> from anywhere
+local function gas_new_project()
+  local root = vim.fs.root(0, { ".git", "biome.json" }) or vim.fn.getcwd()
+
+  vim.ui.select({ "apps", "lib" }, { prompt = "GAS project category:" }, function(kind)
+    if not kind then
+      return
+    end
+
+    vim.ui.input({ prompt = "New GAS project title: " }, function(title)
+      if not title or title == "" then
+        return
+      end
+
+      local dir = root .. "/" .. kind .. "/" .. title
+      vim.fn.mkdir(dir, "p")
+
+      local glasp_bin = resolve_glasp_bin(dir)
+      notify("Creating GAS project: " .. kind .. "/" .. title .. "...", "INFO")
+
+      local stderr_lines = {}
+      vim.fn.jobstart({ glasp_bin, "create", "--type", "standalone", "--title", title }, {
+        cwd = dir,
+        stdout_buffered = true,
+        stderr_buffered = true,
+        on_stderr = function(_, data)
+          if data then
+            for _, line in ipairs(data) do
+              if line ~= "" then
+                table.insert(stderr_lines, line)
+              end
+            end
+          end
+        end,
+        on_exit = function(_, exit_code)
+          vim.schedule(function()
+            if exit_code == 0 then
+              -- Populate remaining files from templates/base and templates/<kind>
+              copy_template_dir(root .. "/templates/base", dir)
+              copy_template_dir(root .. "/templates/" .. kind, dir)
+
+              local init_file = dir .. "/00_Init.js"
+              if vim.fn.filereadable(init_file) == 0 then
+                vim.fn.writefile({ "// @ts-check", "" }, init_file)
+              end
+
+              notify("Created " .. kind .. "/" .. title, "INFO")
+              vim.cmd.edit(vim.fn.fnameescape(init_file))
+            else
+              local err_detail = #stderr_lines > 0 and ("\n" .. table.concat(stderr_lines, "\n")) or ""
+              notify("glasp create failed (exit " .. exit_code .. ")" .. err_detail, "ERROR")
+            end
+          end)
+        end,
+      })
+    end)
+  end)
+end
+
+-- Global keymap so <leader>Gn works even outside an existing GAS project
+vim.keymap.set("n", "<leader>Gn", gas_new_project, { silent = true, desc = "GAS: New project" })
 
 -- Run glasp commands asynchronously inside the GAS project directory
 local function run_glasp_cmd(subcmd, label, project_dir)
@@ -88,10 +173,20 @@ local function run_glasp_cmd(subcmd, label, project_dir)
     }
   end
 
+  local stderr_lines = {}
   vim.fn.jobstart(cmd, {
     cwd = project_dir,
     stdout_buffered = true,
     stderr_buffered = true,
+    on_stderr = function(_, data)
+      if data then
+        for _, line in ipairs(data) do
+          if line ~= "" then
+            table.insert(stderr_lines, line)
+          end
+        end
+      end
+    end,
     on_exit = function(_, exit_code)
       vim.schedule(function()
         if exit_code == 0 then
@@ -100,14 +195,15 @@ local function run_glasp_cmd(subcmd, label, project_dir)
             vim.cmd("checktime")
           end
         else
-          notify(bin_name .. ": " .. label .. " failed (exit " .. exit_code .. ")", "ERROR")
+          local err_detail = #stderr_lines > 0 and ("\n" .. table.concat(stderr_lines, "\n")) or ""
+          notify(bin_name .. ": " .. label .. " failed (exit " .. exit_code .. ")" .. err_detail, "ERROR")
         end
       end)
     end,
   })
 end
 
--- 1. Auto-create jsconfig.json and .claspignore, and buffer-local keymaps when entering a GAS project
+-- 1. Ensure jsconfig.json exists and bind buffer-local keymaps when entering a GAS project
 vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
   group = gas_group,
   callback = function(args)
@@ -116,7 +212,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
       return
     end
 
-    -- Ensure jsconfig.json or tsconfig.json exists for ts_ls autocomplete
+    -- Fallback: ensure jsconfig.json or tsconfig.json exists for ts_ls autocomplete
     local jsconfig = project_dir .. "/jsconfig.json"
     local tsconfig = project_dir .. "/tsconfig.json"
     if vim.fn.filereadable(jsconfig) == 0 and vim.fn.filereadable(tsconfig) == 0 then
@@ -131,20 +227,6 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
         "}",
       }
       vim.fn.writefile(lines, jsconfig)
-    end
-
-    -- Ensure .claspignore excludes local config, template, credentials, and git metadata
-    local ignore_file = project_dir .. "/.claspignore"
-    if vim.fn.filereadable(ignore_file) == 0 then
-      vim.fn.writefile({
-        ".git/**",
-        ".gitignore",
-        ".glasp/**",
-        "README.md",
-        "jsconfig.json",
-        "tsconfig.json",
-        "clasp.template.json",
-      }, ignore_file)
     end
 
     -- Bind GAS keymaps strictly to this buffer (keeps Node.js buffers untouched)
@@ -167,11 +249,6 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
         vim.g.gas_auto_push = not vim.g.gas_auto_push
         notify("GAS auto-push: " .. (vim.g.gas_auto_push and "ON" or "OFF"), "INFO")
       end, "GAS: Toggle auto-push on save")
-      map("<leader>Gn", function()
-        if _G.MiniNotify then
-          _G.MiniNotify.clear()
-        end
-      end, "GAS: Clear notifications")
     end
   end,
 })
@@ -186,7 +263,7 @@ vim.api.nvim_create_autocmd("BufWritePost", {
     end
 
     local basename = vim.fn.fnamemodify(args.file, ":t")
-    if basename == "jsconfig.json" or basename == "tsconfig.json" then
+    if basename == "jsconfig.json" or basename == "tsconfig.json" or basename == "clasp.template.json" then
       return
     end
 
