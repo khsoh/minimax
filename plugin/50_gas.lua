@@ -253,16 +253,19 @@ end
 vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
   group = gas_group,
   callback = function(args)
-    if not args.buf or not vim.api.nvim_buf_is_valid(args.buf) or vim.bo[args.buf].buftype ~= "" then
+    local buf = args.buf or vim.api.nvim_get_current_buf()
+    if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "" then
       return
     end
+
+    local target = (args.file and args.file ~= "") and args.file or vim.fn.getcwd()
 
     local map = function(lhs, rhs, desc)
       vim.keymap.set("n", lhs, rhs, { buffer = args.buf, silent = true, desc = desc })
     end
 
     -- Enable <leader>Gn anywhere inside a valid GAS monorepo
-    local monorepo_root = find_gas_monorepo_root(args.file)
+    local monorepo_root = find_gas_monorepo_root(target)
     if monorepo_root then
       map("<leader>Gn", function()
         gas_new_project(monorepo_root)
@@ -270,7 +273,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
     end
 
     -- Enable subproject keymaps only inside a specific GAS project directory
-    local project_dir = find_clasp_project(args.file)
+    local project_dir = find_clasp_project(target)
     if not project_dir then
       return
     end
