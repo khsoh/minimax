@@ -13,7 +13,7 @@
       "src": "https://github.com/rafamadriz/friendly-snippets"
     },
     "mini.nvim": {
-      "rev": "a404c14435684fabbdbaebf1003b81829ed43469",
+      "rev": "0ba9b9911720938f22d7c0bbdd6fd116888f6ddd",
       "src": "https://github.com/nvim-mini/mini.nvim"
     },
     "nvim-lint": {
