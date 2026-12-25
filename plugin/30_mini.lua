@@ -441,7 +441,7 @@ later(function()
     search_method = "cover_or_next",
 
     -- Number of lines within which textobject is searched
-    n_lines = 200,
+    n_lines = 500,
   })
 end)
 
